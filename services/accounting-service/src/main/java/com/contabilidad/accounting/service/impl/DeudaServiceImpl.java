@@ -1,21 +1,5 @@
 package com.contabilidad.accounting.service.impl;
 
-
-import com.contabilidad.accounting.client.CustomerClient;
-import com.contabilidad.accounting.dto.*;
-import com.contabilidad.accounting.entity.*;
-import com.contabilidad.accounting.event.DebtCreatedEvent;
-import com.contabilidad.accounting.event.PaymentRegisteredEvent;
-import com.contabilidad.accounting.repository.*;
-import com.contabilidad.accounting.service.DeudaService;
-import lombok.RequiredArgsConstructor;
-import org.slf4j.Logger;
-import org.slf4j.LoggerFactory;
-import org.springframework.amqp.rabbit.core.RabbitTemplate;
-import org.springframework.beans.factory.annotation.Value;
-import org.springframework.http.ResponseEntity;
-import org.springframework.stereotype.Service;
-import org.springframework.transaction.annotation.Transactional;
 import java.math.BigDecimal;
 import java.time.LocalDateTime;
 import java.util.ArrayList;
@@ -23,9 +7,40 @@ import java.util.Comparator;
 import java.util.List;
 import java.util.stream.Collectors;
 
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+import org.springframework.amqp.rabbit.core.RabbitTemplate;
+import org.springframework.beans.factory.annotation.Value;
+import org.springframework.http.ResponseEntity;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
+
+import com.contabilidad.accounting.client.CustomerClient;
+import com.contabilidad.accounting.dto.DeudaRequest;
+import com.contabilidad.accounting.dto.DeudaResponse;
+import com.contabilidad.accounting.dto.PagoRequest;
+import com.contabilidad.accounting.dto.PagoResponse;
+import com.contabilidad.accounting.dto.SaldoResponse;
+import com.contabilidad.accounting.entity.Deuda;
+import com.contabilidad.accounting.entity.MovimientoContable;
+import com.contabilidad.accounting.entity.Pago;
+import com.contabilidad.accounting.entity.PagoDeuda;
+import com.contabilidad.accounting.event.DebtCreatedEvent;
+import com.contabilidad.accounting.event.PaymentRegisteredEvent;
+import com.contabilidad.accounting.repository.DeudaRepository;
+import com.contabilidad.accounting.repository.MovimientoContableRepository;
+import com.contabilidad.accounting.repository.PagoDeudaRepository;
+import com.contabilidad.accounting.repository.PagoRepository;
+import com.contabilidad.accounting.service.DeudaService;
+
+import io.github.resilience4j.circuitbreaker.annotation.CircuitBreaker;
+import lombok.RequiredArgsConstructor;
+
 @Service
 @RequiredArgsConstructor
 public class DeudaServiceImpl implements DeudaService {
+
+    private static final Logger log = LoggerFactory.getLogger(DeudaServiceImpl.class);
 
     private final DeudaRepository deudaRepository;
     private final PagoRepository pagoRepository;
@@ -33,20 +48,20 @@ public class DeudaServiceImpl implements DeudaService {
     private final MovimientoContableRepository movimientoRepository;
     private final CustomerClient customerClient;
     private final RabbitTemplate rabbitTemplate;
-    private static final Logger log = LoggerFactory.getLogger(DeudaServiceImpl.class);
 
     @Value("${rabbitmq.exchange.accounting}")
     private String exchange;
 
     @Override
-    @Transactional
+    @CircuitBreaker(name = "customerService", fallbackMethod = "fallbackRegistrarDeuda")
     public DeudaResponse registrarDeuda(DeudaRequest request) {
-        // Validar que el cliente existe en customer-service
+        // 1. Validar cliente (llamada real)
         ResponseEntity<?> response = customerClient.getCliente(request.getClienteId());
         if (!response.getStatusCode().is2xxSuccessful()) {
             throw new RuntimeException("Cliente no encontrado");
         }
 
+        // 2. Crear deuda
         Deuda deuda = new Deuda();
         deuda.setClienteId(request.getClienteId());
         deuda.setMontoOriginal(request.getMontoOriginal());
@@ -57,7 +72,7 @@ public class DeudaServiceImpl implements DeudaService {
         deuda.setEstado("PENDIENTE");
         deuda = deudaRepository.save(deuda);
 
-        // Registrar movimiento contable (ledger)
+        // 3. Movimiento contable
         MovimientoContable movimiento = new MovimientoContable();
         movimiento.setTipo("DEUDA");
         movimiento.setEntidadId(deuda.getId());
@@ -66,16 +81,20 @@ public class DeudaServiceImpl implements DeudaService {
         movimiento.setDescripcion("Registro de deuda #" + deuda.getId());
         movimientoRepository.save(movimiento);
 
-        // Publicar evento
-        DebtCreatedEvent event = new DebtCreatedEvent(
-                deuda.getId(),
-                deuda.getClienteId(),
-                deuda.getMontoOriginal(),
-                deuda.getFechaVencimiento(),
-                deuda.getDescripcion()
-        );
-        rabbitTemplate.convertAndSend("notifications.queue", event);
-        log.info("Evento debt.created enviado a la cola notifications.queue para deuda id: {}", deuda.getId());
+        // 4. Publicar evento (opcional, si falla no debe romper el flujo)
+        try {
+            DebtCreatedEvent event = new DebtCreatedEvent(
+                    deuda.getId(),
+                    deuda.getClienteId(),
+                    deuda.getMontoOriginal(),
+                    deuda.getFechaVencimiento(),
+                    deuda.getDescripcion()
+            );
+            rabbitTemplate.convertAndSend("notifications.queue", event);
+            log.info("Evento debt.created enviado a la cola notifications.queue para deuda id: {}", deuda.getId());
+        } catch (Exception e) {
+            log.error("Error al publicar evento: {}", e.getMessage());
+        }
 
         return new DeudaResponse(
                 deuda.getId(),
@@ -89,36 +108,42 @@ public class DeudaServiceImpl implements DeudaService {
         );
     }
 
+    // ✅ Firma correcta: mismo tipo de retorno que el método principal
+    public DeudaResponse fallbackRegistrarDeuda(DeudaRequest request, Throwable t) {
+        log.error("🔴 CIRCUIT BREAKER ACTIVADO para cliente {}. Causa: {}",
+                request.getClienteId(), t.getMessage());
+        throw new RuntimeException("El servicio de clientes no está disponible. Intente más tarde.");
+    }
+
     @Override
     @Transactional
+    @CircuitBreaker(name = "customerService", fallbackMethod = "fallbackRegistrarPago")
     public PagoResponse registrarPago(PagoRequest request) {
-        // Validar cliente
         ResponseEntity<?> response = customerClient.getCliente(request.getClienteId());
         if (!response.getStatusCode().is2xxSuccessful()) {
             throw new RuntimeException("Cliente no encontrado");
         }
 
-        // Obtener deudas pendientes del cliente, ordenadas por fecha de emisión (FIFO)
         List<Deuda> deudasPendientes = deudaRepository.findByClienteIdAndEstado(request.getClienteId(), "PENDIENTE");
         deudasPendientes.sort(Comparator.comparing(Deuda::getFechaEmision));
 
         List<Long> deudasIds = request.getDeudasIds();
         if (deudasIds == null || deudasIds.isEmpty()) {
-            // Aplicar a todas las deudas pendientes por orden (FIFO)
             deudasIds = deudasPendientes.stream().map(Deuda::getId).collect(Collectors.toList());
         }
 
         BigDecimal montoRestante = request.getMonto();
         List<Long> deudasAfectadas = new ArrayList<>();
 
-        // Aplicar pago a las deudas seleccionadas (parcial/total)
         for (Long deudaId : deudasIds) {
             Deuda deuda = deudaRepository.findById(deudaId)
                     .orElseThrow(() -> new RuntimeException("Deuda no encontrada: " + deudaId));
             if (!deuda.getClienteId().equals(request.getClienteId())) {
                 throw new RuntimeException("La deuda no pertenece al cliente");
             }
-            if (deuda.getEstado().equals("PAGADA")) continue;
+            if (deuda.getEstado().equals("PAGADA")) {
+                continue;
+            }
 
             BigDecimal saldo = deuda.getSaldoPendiente();
             BigDecimal aplicar = montoRestante.min(saldo);
@@ -129,16 +154,13 @@ public class DeudaServiceImpl implements DeudaService {
             }
             deudaRepository.save(deuda);
 
-            // Guardar relación pago-deuda
             PagoDeuda pagoDeuda = new PagoDeuda();
-            pagoDeuda.setPagoId(null); // se asignará después de guardar pago
+            pagoDeuda.setPagoId(null);
             pagoDeuda.setDeudaId(deudaId);
             pagoDeuda.setMontoAplicado(aplicar);
-            // Guardar temporalmente, luego actualizar pagoId
             pagoDeuda = pagoDeudaRepository.save(pagoDeuda);
             deudasAfectadas.add(deudaId);
 
-            // Movimiento contable por aplicación de pago
             MovimientoContable movimiento = new MovimientoContable();
             movimiento.setTipo("PAGO_APLICADO");
             movimiento.setEntidadId(deudaId);
@@ -147,14 +169,15 @@ public class DeudaServiceImpl implements DeudaService {
             movimiento.setDescripcion("Aplicación de pago a deuda #" + deudaId);
             movimientoRepository.save(movimiento);
 
-            if (montoRestante.compareTo(BigDecimal.ZERO) == 0) break;
+            if (montoRestante.compareTo(BigDecimal.ZERO) == 0) {
+                break;
+            }
         }
 
         if (montoRestante.compareTo(BigDecimal.ZERO) > 0) {
             throw new RuntimeException("El monto del pago excede el total de las deudas pendientes");
         }
 
-        // Registrar el pago principal
         Pago pago = new Pago();
         pago.setClienteId(request.getClienteId());
         pago.setMonto(request.getMonto());
@@ -163,15 +186,12 @@ public class DeudaServiceImpl implements DeudaService {
         pago.setReferencia(request.getReferencia());
         pago = pagoRepository.save(pago);
 
-        // Actualizar las relaciones PagoDeuda con el ID del pago
         for (Long deudaId : deudasAfectadas) {
-            PagoDeuda pd = pagoDeudaRepository.findByDeudaIdAndPagoIdIsNull(deudaId)
-                    .orElseThrow();
+            PagoDeuda pd = pagoDeudaRepository.findByDeudaIdAndPagoIdIsNull(deudaId).orElseThrow();
             pd.setPagoId(pago.getId());
             pagoDeudaRepository.save(pd);
         }
 
-        // Movimiento contable del pago (ingreso)
         MovimientoContable movimientoPago = new MovimientoContable();
         movimientoPago.setTipo("PAGO_RECIBIDO");
         movimientoPago.setEntidadId(pago.getId());
@@ -180,45 +200,42 @@ public class DeudaServiceImpl implements DeudaService {
         movimientoPago.setDescripcion("Registro de pago #" + pago.getId());
         movimientoRepository.save(movimientoPago);
 
-        // Publicar evento
         PaymentRegisteredEvent event = new PaymentRegisteredEvent(
-                pago.getId(),
-                pago.getClienteId(),
-                pago.getMonto(),
-                pago.getFechaPago(),
-                pago.getMetodo()
+                pago.getId(), pago.getClienteId(), pago.getMonto(),
+                pago.getFechaPago(), pago.getMetodo()
         );
-        rabbitTemplate.convertAndSend("notifications.queue", event);
-        log.info("Evento payment.registered enviado a la cola notifications.queue para pago id: {}", pago.getId());
+        // ✅ CORREGIDO: usar exchange + routing key
+        rabbitTemplate.convertAndSend(exchange, "payment.registered", event);
+        log.info("Evento payment.registered enviado al exchange '{}' para pago id: {}", exchange, pago.getId());
 
-
-        // Calcular saldo restante del cliente después del pago
         BigDecimal nuevoSaldo = calcularSaldoTotalCliente(request.getClienteId());
-
         return new PagoResponse(pago.getId(), pago.getMonto(), deudasAfectadas, nuevoSaldo);
+    }
+
+    public PagoResponse fallbackRegistrarPago(PagoRequest request, Throwable t) {
+        log.error("🔴 CIRCUIT BREAKER ACTIVADO para pago cliente {}. Causa: {}",
+                request.getClienteId(), t.getMessage());
+        throw new RuntimeException("El servicio de clientes no está disponible. Intente más tarde.");
     }
 
     @Override
     public SaldoResponse obtenerSaldoCliente(Long clienteId) {
-        BigDecimal saldo = calcularSaldoTotalCliente(clienteId);
-        return new SaldoResponse(clienteId, saldo);
+        return new SaldoResponse(clienteId, calcularSaldoTotalCliente(clienteId));
     }
 
     @Override
     public List<DeudaResponse> listarDeudasPorCliente(Long clienteId) {
-        List<Deuda> deudas = deudaRepository.findByClienteId(clienteId);
-        return deudas.stream()
+        return deudaRepository.findByClienteId(clienteId).stream()
                 .map(d -> new DeudaResponse(
-                        d.getId(), d.getClienteId(), d.getMontoOriginal(),
-                        d.getSaldoPendiente(), d.getFechaEmision(),
-                        d.getFechaVencimiento(), d.getDescripcion(), d.getEstado()
-                ))
+                d.getId(), d.getClienteId(), d.getMontoOriginal(),
+                d.getSaldoPendiente(), d.getFechaEmision(),
+                d.getFechaVencimiento(), d.getDescripcion(), d.getEstado()
+        ))
                 .collect(Collectors.toList());
     }
 
     private BigDecimal calcularSaldoTotalCliente(Long clienteId) {
-        List<Deuda> deudas = deudaRepository.findByClienteId(clienteId);
-        return deudas.stream()
+        return deudaRepository.findByClienteId(clienteId).stream()
                 .map(Deuda::getSaldoPendiente)
                 .reduce(BigDecimal.ZERO, BigDecimal::add);
     }

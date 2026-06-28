@@ -18,13 +18,13 @@ public class UserServiceImpl implements UserService {
     private PasswordEncoder passwordEncoder;
 
     @Override
-    public User registerUser(String email, String password, String role) {
+    public void registerUser(String email, String password, User.Rol rol) {
         User user = new User();
         user.setEmail(email);
         user.setPasswordHash(passwordEncoder.encode(password));
-        user.setRole(role);
+        user.setRol(rol);
         user.setEnabled(true);
-        return userRepository.save(user);
+        userRepository.save(user);
     }
 
     @Override

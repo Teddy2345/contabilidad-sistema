@@ -21,8 +21,13 @@ public class User {
     @Column(nullable = false)
     private String passwordHash;
 
+    @Enumerated(EnumType.STRING)
     @Column(nullable = false)
-    private String role; // ADMIN, CONTADOR, CLIENTE
+    private Rol rol; // ADMIN, CONTADOR, USUARIO
 
     private boolean enabled = true;
+
+    public enum Rol {
+        ADMIN, CONTADOR, USUARIO
+    }
 }

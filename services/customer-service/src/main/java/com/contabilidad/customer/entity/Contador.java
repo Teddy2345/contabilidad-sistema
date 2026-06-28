@@ -1,5 +1,6 @@
 package com.contabilidad.customer.entity;
 
+import com.fasterxml.jackson.annotation.JsonManagedReference;
 import jakarta.persistence.*;
 import lombok.Data;
 import lombok.NoArgsConstructor;
@@ -20,5 +21,6 @@ public class Contador {
     private String telefono;
     private Long userId; // ID del usuario en auth-service (para login)
     @OneToMany(mappedBy = "contador", cascade = CascadeType.ALL)
+    @JsonManagedReference
     private List<Cliente> clientes;
 }

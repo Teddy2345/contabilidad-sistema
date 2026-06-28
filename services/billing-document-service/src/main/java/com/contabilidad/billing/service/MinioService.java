@@ -42,4 +42,21 @@ public class MinioService {
                         .build()
         );
     }
+    // en MinioService.java
+    public String uploadFileFromBytes(byte[] data, String fileName) throws Exception {
+        String objectName = UUID.randomUUID().toString() + "_" + fileName;
+        boolean found = minioClient.bucketExists(BucketExistsArgs.builder().bucket(bucket).build());
+        if (!found) {
+            minioClient.makeBucket(MakeBucketArgs.builder().bucket(bucket).build());
+        }
+        minioClient.putObject(
+                PutObjectArgs.builder()
+                        .bucket(bucket)
+                        .object(objectName)
+                        .stream(new java.io.ByteArrayInputStream(data), data.length, -1)
+                        .contentType("application/pdf")
+                        .build()
+        );
+        return objectName;
+    }
 }

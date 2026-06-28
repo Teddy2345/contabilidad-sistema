@@ -16,18 +16,20 @@ public class JwtUtil {
     @Value("${jwt.expiration}")
     private Long expiration;
 
-    public String generateToken(String email, String role) {
+    public String generateToken(Long userId, String email, String rol) {
         return Jwts.builder()
-                .setSubject(email)
-                .claim("role", role)
+                .setSubject(String.valueOf(userId))
+                .claim("email", email)
+                .claim("rol", rol)
                 .setIssuedAt(new Date())
                 .setExpiration(new Date(System.currentTimeMillis() + expiration))
-                .signWith(SignatureAlgorithm.HS256, secret)
+                .signWith(SignatureAlgorithm.HS256, secret.getBytes())
                 .compact();
     }
 
+
     public Claims extractClaims(String token) {
-        return Jwts.parser().setSigningKey(secret).parseClaimsJws(token).getBody();
+        return Jwts.parser().setSigningKey(secret.getBytes()).parseClaimsJws(token).getBody();
     }
 
     public boolean validateToken(String token) {
@@ -39,11 +41,15 @@ public class JwtUtil {
         }
     }
 
-    public String extractEmail(String token) {
-        return extractClaims(token).getSubject();
+    public Long extractUserId(String token) {
+        return Long.parseLong(extractClaims(token).getSubject());
     }
 
-    public String extractRole(String token) {
-        return (String) extractClaims(token).get("role");
+    public String extractEmail(String token) {
+        return (String) extractClaims(token).get("email");
+    }
+
+    public String extractRol(String token) {
+        return (String) extractClaims(token).get("rol");
     }
 }

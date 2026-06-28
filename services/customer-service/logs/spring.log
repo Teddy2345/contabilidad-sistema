@@ -1,0 +1,1 @@
+2026-06-28T00:03:26.398-05:00  INFO 4656 --- [customer-service] [AsyncResolver-bootstrap-executor-%d] c.n.d.s.r.aws.ConfigClusterResolver      : Resolving eureka endpoints via configuration

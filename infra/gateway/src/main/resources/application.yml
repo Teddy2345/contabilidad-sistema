@@ -4,68 +4,53 @@ server:
 spring:
   application:
     name: gateway
-  profiles:
-    active: dev
   config:
     import: "optional:configserver:${CONFIG_SERVER_URL:http://localhost:7071}"
+  security:
+    oauth2:
+      resourceserver:
+        jwt:
+          secret: ${JWT_SECRET}
   cloud:
     gateway:
-      discovery:
-        locator:
-          enabled: true
-          lower-case-service-id: true
-      routes:
-        - id: auth-service
-          uri: lb://AUTH-SERVICE
-          predicates:
-            - Path=/api/auth/**
-          filters:
-            - StripPrefix=1
-
-        - id: customer-service
-          uri: lb://CUSTOMER-SERVICE
-          predicates:
-            - Path=/api/clientes/**, /api/contadores/**
-          filters:
-            - StripPrefix=1
-
-        - id: accounting-service
-          uri: lb://ACCOUNTING-SERVICE
-          predicates:
-            - Path=/api/deudas/**, /api/pagos/**
-          filters:
-            - StripPrefix=1
-
-        - id: billing-document-service
-          uri: lb://BILLING-DOCUMENT-SERVICE
-          predicates:
-            - Path=/api/facturas/**
-          filters:
-            - StripPrefix=1
-
-        - id: notification-audit-service
-          uri: lb://NOTIFICATION-AUDIT-SERVICE
-          predicates:
-            - Path=/api/notificaciones/**, /api/auditoria/**
-          filters:
-            - StripPrefix=1
+      mvc:
+        routes:
+          - id: auth-service
+            uri: http://localhost:8081
+            predicates:
+              - Path=/auth/**
+          - id: customer-service
+            uri: http://localhost:8082
+            predicates:
+              - Path=/api/clientes/**, /api/contadores/**
+          - id: accounting-service
+            uri: http://localhost:8083
+            predicates:
+              - Path=/api/cobros/**, /api/deudas/**, /api/pagos/**
+          - id: billing-document-service
+            uri: http://localhost:8084
+            predicates:
+              - Path=/api/facturas/**
+          - id: notification-audit-service
+            uri: http://localhost:8085
+            predicates:
+              - Path=/api/notificaciones/**, /api/auditoria/**
+          - id: client-portal-service
+            uri: http://localhost:8086
+            predicates:
+              - Path=/api/portal/**
+          - id: payment-proof-service
+            uri: http://localhost:8087
+            predicates:
+              - Path=/api/proofs/**
 
 eureka:
   client:
     service-url:
       defaultZone: http://localhost:7081/eureka
-    fetch-registry: true
-    register-with-eureka: true
 
 management:
   endpoints:
     web:
       exposure:
-        include: health,info,gateway
-  endpoint:
-    health:
-      show-details: always
-
-logging:
-  level:
-    root: INFO
+        include: health,info,gateway,prometheus

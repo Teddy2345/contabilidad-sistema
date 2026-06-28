@@ -1,7 +1,30 @@
+server:
+  port: 8084
+
 spring:
   application:
     name: billing-document-service
   config:
-    import: optional:configserver:http://localhost:7071
+    import: "optional:configserver:${CONFIG_SERVER_URL:http://localhost:7071}"
   profiles:
     active: dev
+  datasource:
+    url: jdbc:mysql://localhost:3310/billing_db?useSSL=false&serverTimezone=America/Lima&allowPublicKeyRetrieval=true
+    username: root
+    password: root
+    driver-class-name: com.mysql.cj.jdbc.Driver
+  jpa:
+    hibernate:
+      ddl-auto: validate
+    show-sql: true
+
+eureka:
+  client:
+    service-url:
+      defaultZone: http://localhost:7081/eureka
+    fetch-registry: true
+    register-with-eureka: true
+
+logging:
+  file:
+    path: ./logs
